@@ -82,7 +82,7 @@ Inspired by [sshPilot](https://github.com/mfat/sshpilot) by mfat, written from s
 
 ## Build from source
 
-Needs Rust ≥ 1.88 and the GTK development packages (`libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev` on Debian/Ubuntu; `gtk4 libadwaita vte4` on Arch).
+Needs Rust ≥ 1.92 and the GTK development packages (`libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev` on Debian/Ubuntu; `gtk4 libadwaita vte4` on Arch).
 
 ```sh
 cargo build --release          # binary: target/release/sshpilot-rs

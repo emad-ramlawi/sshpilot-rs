@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.5
 
 - **Re-connect** in the tab menu (under Duplicate): logs in again in the same SSH tab, keeping what it shows. For when the server rebooted or the connection froze: it starts a fresh connection rather than reusing a frozen shared one, and other tabs to the host keep theirs.
+- Dependencies updated, including `russh-sftp` 4 (the SFTP library; same speed or a little faster in tests, and about 15 fewer packages in the build) and the GTK bindings. Building from source needs Rust 1.92, which the GTK bindings already required; 1.88 was listed before by mistake.
 
 ## 0.2.4
 
