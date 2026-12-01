@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Re-connect** in the tab menu (under Duplicate): logs in again in the same SSH tab, keeping what it shows. For when the server rebooted or the connection froze: it starts a fresh connection rather than reusing a frozen shared one, and other tabs to the host keep theirs.
+
 ## 0.2.4
 
 **Faster**

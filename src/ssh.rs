@@ -75,6 +75,15 @@ pub fn exit_args(alias: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
+/// Tell the shared connection to `alias` to take no new sessions, so the
+/// next login makes a fresh one; sessions already on it carry on.
+pub fn stop_args(alias: &str) -> Option<Vec<String>> {
+    control_dir()?;
+    let mut args = base_args();
+    args.extend(["-O".into(), "stop".into(), "--".into(), alias.to_owned()]);
+    Some(args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +96,9 @@ mod tests {
         assert_eq!(&s[s.len() - 3..], ["--", "web", "sftp"]);
         if let Some(e) = exit_args("web") {
             assert_eq!(&e[e.len() - 4..], ["-O", "exit", "--", "web"]);
+        }
+        if let Some(e) = stop_args("web") {
+            assert_eq!(&e[e.len() - 4..], ["-O", "stop", "--", "web"]);
         }
     }
 }

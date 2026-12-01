@@ -16,7 +16,7 @@
 - **Your `~/.ssh/config`, as is.** Every `Host` (including `Include`d files) appears in the sidebar and updates when you save the file. It's plain OpenSSH, so keys, agents and `ProxyJump` work as they do with `ssh`.
 - **Groups you sort by hand.** Drag hosts and groups into any order; it's kept. Fold the panel away with the arrow or <kbd>F9</kbd>.
 - **Terminal tabs.** Double-click a host for an `ssh` tab. Local terminals run your login shell (bash, zsh, fish…); one opens at launch, more from **+**, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> or the app icon in the top-left corner.
-  - Right-click a tab to **Duplicate** it (a local copy starts in the same folder) or **Open Files**.
+  - Right-click a tab to **Duplicate** it (a local copy starts in the same folder), **Re-connect** (log in again in the same tab, keeping its output; for when the server rebooted or the link froze) or **Open Files**.
   - A tab closes when its session ends; if `ssh` fails, it stays open showing the error.
 - **File manager.** Right-click a host → **Open Files**: your files left, the server's right (name, size, date; the eye shows hidden files), with **Upload** / **Download**, drag and drop from the desktop, a progress bar with speed, and new folder / rename / delete. It reuses the terminal's login, so for password hosts open a terminal first.
 - **sshPilot's look.** White on black (Tango palette), tabs in the title bar, color file icons. Font and size from the **Aa** button (defaults to your sshPilot font, else `Monospace 12`); zoom with − / +.

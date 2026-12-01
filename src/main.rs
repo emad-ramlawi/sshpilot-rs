@@ -193,6 +193,7 @@ fn tab_menu(app: &Rc<App>) {
     let menu = gio::Menu::new();
     let open = gio::Menu::new();
     open.append(Some("Duplicate"), Some("win.tab-duplicate"));
+    open.append(Some("Re-connect"), Some("win.tab-reconnect"));
     open.append(Some("Open Files"), Some("win.tab-files"));
     menu.append_section(None, &open);
     let close = gio::Menu::new();
@@ -224,6 +225,16 @@ fn tab_menu(app: &Rc<App>) {
             }
         }
     ));
+    let reconnect = gio::SimpleAction::new("tab-reconnect", None);
+    reconnect.connect_activate(glib::clone!(
+        #[strong]
+        app,
+        move |_, _| {
+            if let Some((page, _)) = target(&app) {
+                terminal::reconnect(&app, &page);
+            }
+        }
+    ));
     let open_files = gio::SimpleAction::new("tab-files", None);
     open_files.connect_activate(glib::clone!(
         #[strong]
@@ -249,14 +260,19 @@ fn tab_menu(app: &Rc<App>) {
         app,
         #[weak]
         open_files,
+        #[weak]
+        reconnect,
         move |_, page| {
             *app.menu_page.borrow_mut() = page.cloned();
             // A local terminal has no server to browse.
             let host = page.and_then(|p| p.keyword()).unwrap_or_default();
             open_files.set_enabled(!host.is_empty());
+            // Re-connect: ssh terminal tabs (files tabs reconnect by themselves).
+            let ssh_terminal = page.is_some_and(|p| terminal::terminal_in(p).is_some());
+            reconnect.set_enabled(!host.is_empty() && ssh_terminal);
         }
     ));
-    for action in [&duplicate, &open_files, &close_tab] {
+    for action in [&duplicate, &reconnect, &open_files, &close_tab] {
         app.window.add_action(action);
     }
 }

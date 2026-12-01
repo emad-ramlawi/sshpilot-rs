@@ -24,6 +24,48 @@ pub fn open(app: &Rc<App>, alias: &str) {
     );
 }
 
+/// Log in to the ssh tab's host again in the same tab, keeping what it
+/// shows: for a session that dropped, froze or ended (say the server
+/// rebooted). The host's shared connection may be frozen too, so it is told
+/// to take no new sessions first (`ssh -O stop`): this login gets a fresh
+/// connection, and other tabs still on the old one keep it.
+pub fn reconnect(app: &Rc<App>, page: &adw::TabPage) {
+    let Some(alias) = page
+        .keyword()
+        .map(|k| k.to_string())
+        .filter(|k| !k.is_empty())
+    else {
+        return;
+    };
+    let Some(terminal) = terminal_in(page) else {
+        return;
+    };
+    terminal.feed(format!("\r\n[Reconnecting to {alias}…]\r\n").as_bytes());
+    let stop = ssh::stop_args(&alias);
+    let app = app.clone();
+    crate::spawn(
+        async move {
+            if let Some(args) = stop {
+                let stopped = tokio::process::Command::new(&args[0])
+                    .args(&args[1..])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .status();
+                // Fails at once when no shared connection is left.
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), stopped).await;
+            }
+            Ok(())
+        },
+        move |_: anyhow::Result<()>| {
+            app.connected_to(&alias);
+            spawn_in(&app, &terminal, &ssh::terminal_args(&alias), None, false);
+            terminal.grab_focus();
+        },
+    );
+}
+
 /// A terminal running the user's shell in their home folder.
 pub fn open_local(app: &Rc<App>) {
     open_local_in(app, None);
@@ -129,26 +171,17 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// `host` is the alias for ssh tabs, empty for a local shell.
-fn add_tab(
+/// Start `argv` in `terminal`. Starting a new one in a terminal whose
+/// program still runs hangs that one up (its pty is replaced), so it ends.
+fn spawn_in(
     app: &Rc<App>,
+    terminal: &vte4::Terminal,
     argv: &[String],
     dir: Option<&str>,
-    host: &str,
-    title: &str,
-    icon: &str,
-) -> adw::TabPage {
-    let terminal = vte4::Terminal::new();
-    terminal.set_vexpand(true);
-    terminal.set_hexpand(true);
-    terminal.set_scrollback_lines(10_000);
-    terminal.set_font_scale(font_scale(app));
-    apply_look(app, &terminal);
-    add_shortcuts(&terminal);
-
+    local: bool,
+) {
     let program = argv[0].clone();
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let local = host.is_empty();
     let weak_app = Rc::downgrade(app);
     terminal.spawn_async(
         vte4::PtyFlags::DEFAULT,
@@ -178,6 +211,27 @@ fn add_tab(
             }
         ),
     );
+}
+
+/// `host` is the alias for ssh tabs, empty for a local shell.
+fn add_tab(
+    app: &Rc<App>,
+    argv: &[String],
+    dir: Option<&str>,
+    host: &str,
+    title: &str,
+    icon: &str,
+) -> adw::TabPage {
+    let terminal = vte4::Terminal::new();
+    terminal.set_vexpand(true);
+    terminal.set_hexpand(true);
+    terminal.set_scrollback_lines(10_000);
+    terminal.set_font_scale(font_scale(app));
+    apply_look(app, &terminal);
+    add_shortcuts(&terminal);
+
+    let local = host.is_empty();
+    spawn_in(app, &terminal, argv, dir, local);
 
     // A rounded black card with a scrollbar, as in sshPilot.
     let scroller = gtk::ScrolledWindow::builder()
