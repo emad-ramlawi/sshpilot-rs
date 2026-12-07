@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.6
 
 - Security: `serde_json` 1.0.154 → 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. The app only parses its own config files (`layout.json`, and sshPilot's `config.json` for the font), so the practical risk was low. Also replaces `pin-project-lite` 0.2.18, which was yanked.
+- Dependencies updated: `jiff` 1.1 (dates, used by the SFTP library), `memchr`, `signal-hook-registry`. `target-lexicon` stays at 0.13.5: a build-time helper of the GTK bindings pins that exact version, and it isn't part of the app.
 
 ## 0.2.5
 

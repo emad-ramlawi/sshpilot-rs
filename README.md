@@ -78,7 +78,7 @@ It uses your system's GTK, libadwaita, VTE and `ssh` (GTK â‰¥ 4.12, libadwaita â
 
 ## Why Rust
 
-Inspired by [sshPilot](https://github.com/mfat/sshpilot) by mfat, written from scratch as a much smaller app (no shared code, new artwork). Rust rules out memory-safety bugs such as buffer overflows and use-after-free at compile time, and builds one native binary of about 1.3 MB with no interpreter. SSH and SFTP run on a small async runtime (Tokio), so a slow server never freezes the window. GTK, libadwaita, VTE and `ssh` are still your distribution's C libraries, with its security updates.
+Inspired by [sshPilot](https://github.com/mfat/sshpilot) by mfat, written from scratch as a much smaller app (no shared code, new artwork). Rust rules out memory-safety bugs such as buffer overflows and use-after-free at compile time, and builds one native binary of about 1.4 MB with no interpreter. SSH and SFTP run on a small async runtime (Tokio), so a slow server never freezes the window. GTK, libadwaita, VTE and `ssh` are still your distribution's C libraries, with its security updates.
 
 ## Build from source
 
