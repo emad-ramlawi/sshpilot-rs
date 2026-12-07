@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Security: `serde_json` 1.0.154 → 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. The app only parses its own config files (`layout.json`, and sshPilot's `config.json` for the font), so the practical risk was low. Also replaces `pin-project-lite` 0.2.18, which was yanked.
+
 ## 0.2.5
 
 - **Re-connect** in the tab menu (under Duplicate): logs in again in the same SSH tab, keeping what it shows. For when the server rebooted or the connection froze: it starts a fresh connection rather than reusing a frozen shared one, and other tabs to the host keep theirs.
