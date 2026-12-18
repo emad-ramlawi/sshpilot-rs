@@ -12,7 +12,32 @@
 //! away when it quits (`exit_args`). Keep-alives keep idle sessions through
 //! NAT/firewall timeouts and notice a dead link within about two minutes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Where an ssh session goes: a host from `~/.ssh/config`, or one typed in
+/// a local terminal (`ssh root@203.0.113.7`) with the options that matter
+/// for reaching it again.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Remote {
+    /// The alias, or what was typed (`user@host`, `ssh://user@host:port`).
+    pub destination: String,
+    /// Options from the typed command that were kept (see `parse_command`).
+    pub options: Vec<String>,
+    /// Typed in a terminal: no tab of ours shares its login, so the file
+    /// manager logs in itself and may have to ask for a password.
+    pub typed: bool,
+}
+
+impl Remote {
+    /// A `Host` from `~/.ssh/config`.
+    pub fn host(alias: &str) -> Remote {
+        Remote {
+            destination: alias.to_owned(),
+            options: Vec::new(),
+            typed: false,
+        }
+    }
+}
 
 /// Private folder for the multiplexing sockets, or `None` without a safe
 /// per-user runtime dir (sharing is then skipped rather than put in /tmp).
@@ -41,6 +66,15 @@ fn base_args() -> Vec<String> {
     args
 }
 
+/// `ssh`, our options, then the remote's own, then `args`. Ours come first
+/// so they win (for `-o`, ssh keeps the first value it is given).
+fn args_for(remote: &Remote, args: &[&str]) -> Vec<String> {
+    let mut all = base_args();
+    all.extend(remote.options.iter().cloned());
+    all.extend(args.iter().map(|a| (*a).to_owned()));
+    all
+}
+
 /// Interactive login shell.
 pub fn terminal_args(alias: &str) -> Vec<String> {
     let mut args = base_args();
@@ -49,56 +83,337 @@ pub fn terminal_args(alias: &str) -> Vec<String> {
     args
 }
 
-/// The SFTP subsystem over stdin/stdout. Never prompts: it reuses the
-/// terminal's connection, or logs in with a key/agent.
-pub fn sftp_args(alias: &str) -> Vec<String> {
-    let mut args = base_args();
-    args.extend([
-        "-o".into(),
-        "BatchMode=yes".into(),
-        "-o".into(),
-        "ConnectTimeout=15".into(),
-        "-s".into(),
-        "--".into(),
-        alias.to_owned(),
-        "sftp".into(),
-    ]);
+/// The SFTP subsystem over stdin/stdout. For a config host it never
+/// prompts: it reuses the terminal's connection, or logs in with a key or
+/// agent. A typed host may ask (see `askpass`).
+pub fn sftp_args(remote: &Remote) -> Vec<String> {
+    let batch = if remote.typed {
+        "BatchMode=no"
+    } else {
+        "BatchMode=yes"
+    };
+    let mut args = args_for(
+        remote,
+        &["-o", batch, "-o", "ConnectTimeout=15", "-s", "--"],
+    );
+    args.extend([remote.destination.clone(), "sftp".into()]);
     args
 }
 
-/// Close the shared connection to `alias`, if there is one. Tabs still
+/// Close the shared connection to `remote`, if there is one. Tabs still
 /// using it are cut, so this is only for when the app quits.
-pub fn exit_args(alias: &str) -> Option<Vec<String>> {
+pub fn exit_args(remote: &Remote) -> Option<Vec<String>> {
     control_dir()?;
-    let mut args = base_args();
-    args.extend(["-O".into(), "exit".into(), "--".into(), alias.to_owned()]);
+    let mut args = args_for(remote, &["-O", "exit", "--"]);
+    args.push(remote.destination.clone());
     Some(args)
 }
 
-/// Tell the shared connection to `alias` to take no new sessions, so the
+/// Tell the shared connection to `remote` to take no new sessions, so the
 /// next login makes a fresh one; sessions already on it carry on.
-pub fn stop_args(alias: &str) -> Option<Vec<String>> {
+pub fn stop_args(remote: &Remote) -> Option<Vec<String>> {
     control_dir()?;
-    let mut args = base_args();
-    args.extend(["-O".into(), "stop".into(), "--".into(), alias.to_owned()]);
+    let mut args = args_for(remote, &["-O", "stop", "--"]);
+    args.push(remote.destination.clone());
     Some(args)
+}
+
+/// ssh options that take a value (OpenSSH 10: `ssh -?`).
+const WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+/// Flags kept from a typed command: IP version, compression, GSSAPI, no
+/// agent forwarding. Others (forwarding, tty, background, verbose…) are
+/// about that terminal session, not about reaching the host.
+const KEPT_FLAGS: &str = "46CKka";
+/// Options with a value that are kept: how to reach and log in to the host.
+const KEPT_WITH_VALUE: &str = "BbcFIiJlmPp";
+/// Options that mean this ssh is not a login session (a control command, a
+/// query, printing its config or version, a stdio forward such as the one
+/// ProxyJump runs).
+const NOT_A_SESSION: &str = "GOQVW";
+/// `-o` settings that are kept (lowercase): where the host is, how to log
+/// in and check its key. Forwardings, remote commands, tty and multiplexing
+/// settings are dropped.
+const KEPT_SETTINGS: &[&str] = &[
+    "addressfamily",
+    "bindaddress",
+    "bindinterface",
+    "canonicaldomains",
+    "canonicalizefallbacklocal",
+    "canonicalizehostname",
+    "canonicalizemaxdots",
+    "canonicalizepermittedcnames",
+    "casignaturealgorithms",
+    "certificatefile",
+    "checkhostip",
+    "ciphers",
+    "compression",
+    "connectionattempts",
+    "connecttimeout",
+    "fingerprinthash",
+    "globalknownhostsfile",
+    "gssapiauthentication",
+    "gssapidelegatecredentials",
+    "hashknownhosts",
+    "hostbasedacceptedalgorithms",
+    "hostbasedauthentication",
+    "hostkeyalgorithms",
+    "hostkeyalias",
+    "hostname",
+    "identitiesonly",
+    "identityagent",
+    "identityfile",
+    "ipqos",
+    "kbdinteractiveauthentication",
+    "kbdinteractivedevices",
+    "kexalgorithms",
+    "knownhostscommand",
+    "macs",
+    "numberofpasswordprompts",
+    "passwordauthentication",
+    "pkcs11provider",
+    "port",
+    "preferredauthentications",
+    "proxycommand",
+    "proxyjump",
+    "proxyusefdpass",
+    "pubkeyacceptedalgorithms",
+    "pubkeyacceptedkeytypes",
+    "pubkeyauthentication",
+    "rekeylimit",
+    "requiredrsasize",
+    "securitykeyprovider",
+    "stricthostkeychecking",
+    "tag",
+    "tcpkeepalive",
+    "updatehostkeys",
+    "user",
+    "userknownhostsfile",
+    "verifyhostkeydns",
+];
+/// Settings whose value is a file path (relative ones are made absolute).
+const PATH_SETTINGS: &[&str] = &[
+    "certificatefile",
+    "globalknownhostsfile",
+    "identityfile",
+    "userknownhostsfile",
+];
+
+/// A path from the typed command, as seen from the folder ssh ran in.
+fn absolute(path: &str, cwd: Option<&Path>) -> String {
+    match cwd {
+        // `~` and `%` tokens are ssh's to expand.
+        Some(cwd) if !path.starts_with(['/', '~', '%']) => {
+            cwd.join(path).to_string_lossy().into_owned()
+        }
+        _ => path.to_owned(),
+    }
+}
+
+/// A kept `-o` setting as `Key=value`, with relative paths made absolute;
+/// `None` for one that is dropped.
+fn kept_setting(setting: &str, cwd: Option<&Path>) -> Option<String> {
+    let setting = setting.trim();
+    let (key, value) = setting.split_once(|c: char| c == '=' || c.is_whitespace())?;
+    let value = value.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+    let lower = key.to_ascii_lowercase();
+    if !KEPT_SETTINGS.contains(&lower.as_str()) {
+        return None;
+    }
+    let value = if PATH_SETTINGS.contains(&lower.as_str()) {
+        value
+            .split_whitespace()
+            .map(|path| absolute(path, cwd))
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        value.to_owned()
+    };
+    Some(format!("{key}={value}"))
+}
+
+/// The session an `ssh` command line opens (`argv[0]` is the program), as a
+/// remote the file manager can log in to, or `None` if it is not a login.
+/// Options are read the way ssh reads them, including bundled ones (`-Cp22`)
+/// and ones after the destination (`ssh host -p 22`); the command after the
+/// destination is ignored. `cwd`, where ssh ran, places relative paths.
+pub fn parse_command(argv: &[String], cwd: Option<&Path>) -> Option<Remote> {
+    let mut options = Vec::new();
+    let mut destination: Option<String> = None;
+    let mut args = argv.iter().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            if destination.is_none() {
+                destination = Some(args.next()?.clone());
+            }
+            break;
+        }
+        let Some(letters) = arg.strip_prefix('-').filter(|l| !l.is_empty()) else {
+            if destination.is_some() {
+                break; // The command to run there.
+            }
+            destination = Some(arg.clone());
+            continue;
+        };
+        for (i, flag) in letters.char_indices() {
+            if NOT_A_SESSION.contains(flag) {
+                return None;
+            }
+            if !WITH_VALUE.contains(flag) {
+                if KEPT_FLAGS.contains(flag) {
+                    options.push(format!("-{flag}"));
+                }
+                continue;
+            }
+            // The value is the rest of this argument, or the next one.
+            let rest = &letters[i + flag.len_utf8()..];
+            let value = if rest.is_empty() {
+                args.next()?.clone()
+            } else {
+                rest.to_owned()
+            };
+            if flag == 'o' {
+                if let Some(setting) = kept_setting(&value, cwd) {
+                    options.extend(["-o".to_owned(), setting]);
+                }
+            } else if KEPT_WITH_VALUE.contains(flag) {
+                let value = if matches!(flag, 'i' | 'F') {
+                    absolute(&value, cwd)
+                } else {
+                    value
+                };
+                options.extend([format!("-{flag}"), value]);
+            }
+            break;
+        }
+    }
+    let destination = destination.filter(|d| !d.is_empty())?;
+    Some(Remote {
+        destination,
+        options,
+        typed: true,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn argv(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    fn parse(line: &str) -> Option<Remote> {
+        parse_command(&argv(line), Some(Path::new("/work")))
+    }
+
     #[test]
     fn alias_always_follows_double_dash() {
+        let web = Remote::host("web");
         let t = terminal_args("web");
         assert_eq!(&t[t.len() - 2..], ["--", "web"]);
-        let s = sftp_args("web");
+        let s = sftp_args(&web);
         assert_eq!(&s[s.len() - 3..], ["--", "web", "sftp"]);
-        if let Some(e) = exit_args("web") {
+        assert!(
+            s.contains(&"BatchMode=yes".to_owned()),
+            "config hosts never prompt"
+        );
+        if let Some(e) = exit_args(&web) {
             assert_eq!(&e[e.len() - 4..], ["-O", "exit", "--", "web"]);
         }
-        if let Some(e) = stop_args("web") {
+        if let Some(e) = stop_args(&web) {
             assert_eq!(&e[e.len() - 4..], ["-O", "stop", "--", "web"]);
         }
+    }
+
+    #[test]
+    fn reads_a_typed_login() {
+        let r = parse("ssh root@203.0.113.7").unwrap();
+        assert_eq!(r.destination, "root@203.0.113.7");
+        assert!(r.options.is_empty() && r.typed);
+
+        let r = parse("/usr/bin/ssh -p 2222 -i key -o StrictHostKeyChecking=no -L 8080:localhost:80 -v me@host uptime -x").unwrap();
+        assert_eq!(r.destination, "me@host");
+        assert_eq!(
+            r.options,
+            [
+                "-p",
+                "2222",
+                "-i",
+                "/work/key",
+                "-o",
+                "StrictHostKeyChecking=no"
+            ]
+        );
+
+        // Bundled flags, a value stuck to its option, options after the host.
+        let r = parse("ssh -Cp2222 -tt host -l admin -J jump.example top").unwrap();
+        assert_eq!(r.destination, "host");
+        assert_eq!(
+            r.options,
+            ["-C", "-p", "2222", "-l", "admin", "-J", "jump.example"]
+        );
+
+        // -o in both spellings; paths made absolute, `~` left to ssh.
+        let r = parse("ssh -oIdentityFile=keys/a -o UserKnownHostsFile=~/kh -F cfg host").unwrap();
+        assert_eq!(
+            r.options,
+            [
+                "-o",
+                "IdentityFile=/work/keys/a",
+                "-o",
+                "UserKnownHostsFile=~/kh",
+                "-F",
+                "/work/cfg"
+            ]
+        );
+        let spaced = vec!["ssh".into(), "-o".into(), "Port 2200".into(), "host".into()];
+        assert_eq!(
+            parse_command(&spaced, None).unwrap().options,
+            ["-o", "Port=2200"]
+        );
+
+        let r = parse("ssh -- host").unwrap();
+        assert_eq!(r.destination, "host");
+        let r = parse("ssh ssh://me@host:2200").unwrap();
+        assert_eq!(r.destination, "ssh://me@host:2200");
+    }
+
+    #[test]
+    fn drops_what_belongs_to_the_terminal_session() {
+        let r = parse("ssh -A -X -N -f -R 9000:localhost:22 -D 1080 -S sock -E log -e ~ -w 0:0 -o RemoteCommand=top -o LocalForward=1 -o ControlPath=x -o ForwardAgent=yes host").unwrap();
+        assert!(r.options.is_empty(), "{:?}", r.options);
+    }
+
+    #[test]
+    fn ignores_ssh_that_is_not_a_login() {
+        for line in [
+            "ssh",
+            "ssh -v",
+            "ssh -W host:22 jump",
+            "ssh -O check host",
+            "ssh -G host",
+            "ssh -V",
+            "ssh -Q cipher",
+            "ssh -p",
+            "ssh --",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn typed_logins_keep_their_options_and_may_ask() {
+        let r = parse("ssh -p 2222 me@host").unwrap();
+        let s = sftp_args(&r);
+        assert!(s.contains(&"BatchMode=no".to_owned()));
+        let at = s.iter().position(|a| a == "2222").unwrap();
+        assert_eq!(s[at - 1], "-p");
+        assert_eq!(&s[s.len() - 3..], ["--", "me@host", "sftp"]);
+        // Our multiplexing settings come first, so they win.
+        let ours = s
+            .iter()
+            .position(|a| a.starts_with("ServerAliveInterval"))
+            .unwrap();
+        assert!(ours < at);
     }
 }

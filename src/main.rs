@@ -1,3 +1,4 @@
+mod askpass;
 mod desktop;
 mod dialogs;
 mod files;
@@ -71,7 +72,9 @@ pub struct App {
     /// Watched files and folders of the ssh config (it can `Include` others).
     watched: RefCell<(Vec<PathBuf>, Vec<gio::FileMonitor>)>,
     /// Hosts a tab was opened to, whose shared connection to close on quit.
-    pub connected: RefCell<BTreeSet<String>>,
+    pub connected: RefCell<BTreeSet<ssh::Remote>>,
+    /// Files tabs and the host each one shows (for Duplicate).
+    remotes: RefCell<Vec<(glib::WeakRef<gtk::Widget>, ssh::Remote)>>,
     /// Local terminals and the process ID of their shell.
     pub local_shells: RefCell<Vec<(glib::WeakRef<vte4::Terminal>, i32)>>,
     pub window: adw::ApplicationWindow,
@@ -83,6 +86,8 @@ pub struct App {
     pub zoom_label: gtk::Label,
     /// The tab whose right-click menu is open.
     menu_page: RefCell<Option<adw::TabPage>>,
+    /// Where that menu's Open Files goes, found when the menu opened.
+    menu_files: RefCell<Option<ssh::Remote>>,
 }
 
 impl App {
@@ -161,8 +166,37 @@ impl App {
     }
 
     /// Note that a tab was opened to `alias`.
-    pub fn connected_to(&self, alias: &str) {
-        self.connected.borrow_mut().insert(alias.to_owned());
+    pub fn connected_to(&self, remote: &ssh::Remote) {
+        self.connected.borrow_mut().insert(remote.clone());
+    }
+
+    /// Note which host the tab showing `child` is for.
+    pub fn remember_remote(&self, child: &impl IsA<gtk::Widget>, remote: ssh::Remote) {
+        let mut remotes = self.remotes.borrow_mut();
+        remotes.retain(|(widget, _)| widget.upgrade().is_some());
+        remotes.push((child.upcast_ref::<gtk::Widget>().downgrade(), remote));
+    }
+
+    /// The host of a files tab.
+    fn remote_of(&self, page: &adw::TabPage) -> Option<ssh::Remote> {
+        let child = page.child();
+        self.remotes
+            .borrow()
+            .iter()
+            .find(|(widget, _)| widget.upgrade().as_ref() == Some(&child))
+            .map(|(_, remote)| remote.clone())
+    }
+
+    /// Where Open Files goes from `page`: its ssh tab's host, a files tab's
+    /// host, or the ssh login running in a local terminal (typed there).
+    fn files_target(&self, page: &adw::TabPage) -> Option<ssh::Remote> {
+        if terminal::terminal_in(page).is_none() {
+            return self.remote_of(page);
+        }
+        match page.keyword().map(|k| k.to_string()).unwrap_or_default() {
+            host if host.is_empty() => terminal::foreground_ssh(self, page),
+            host => Some(ssh::Remote::host(&host)),
+        }
     }
 
     /// Close the shared connections the tabs used, so no ssh outlives the app.
@@ -171,7 +205,7 @@ impl App {
             .connected
             .take()
             .iter()
-            .filter_map(|alias| ssh::exit_args(alias))
+            .filter_map(ssh::exit_args)
             .filter_map(|args| {
                 std::process::Command::new(&args[0])
                     .args(&args[1..])
@@ -216,7 +250,9 @@ fn tab_menu(app: &Rc<App>) {
                 return;
             };
             if terminal::terminal_in(&page).is_none() {
-                files::open(&app, &host);
+                if let Some(remote) = app.remote_of(&page) {
+                    files::open(&app, remote);
+                }
             } else if host.is_empty() {
                 // In the folder the original is in now.
                 terminal::open_local_in(&app, terminal::working_dir(&app, &page));
@@ -240,8 +276,9 @@ fn tab_menu(app: &Rc<App>) {
         #[strong]
         app,
         move |_, _| {
-            if let Some((_, host)) = target(&app).filter(|(_, host)| !host.is_empty()) {
-                files::open(&app, &host);
+            let remote = app.menu_files.borrow().clone();
+            if let Some(remote) = remote {
+                files::open(&app, remote);
             }
         }
     ));
@@ -264,9 +301,12 @@ fn tab_menu(app: &Rc<App>) {
         reconnect,
         move |_, page| {
             *app.menu_page.borrow_mut() = page.cloned();
-            // A local terminal has no server to browse.
+            // A local terminal has a server to browse only while an ssh
+            // login runs in it.
+            let files = page.and_then(|p| app.files_target(p));
+            open_files.set_enabled(files.is_some());
+            *app.menu_files.borrow_mut() = files;
             let host = page.and_then(|p| p.keyword()).unwrap_or_default();
-            open_files.set_enabled(!host.is_empty());
             // Re-connect: ssh terminal tabs (files tabs reconnect by themselves).
             let ssh_terminal = page.is_some_and(|p| terminal::terminal_in(p).is_some());
             reconnect.set_enabled(!host.is_empty() && ssh_terminal);
@@ -540,6 +580,7 @@ fn build(application: &adw::Application) {
         config_path: store::ssh_config_path(),
         watched: RefCell::default(),
         connected: RefCell::default(),
+        remotes: RefCell::default(),
         local_shells: RefCell::default(),
         window: window.clone(),
         list,
@@ -548,6 +589,7 @@ fn build(application: &adw::Application) {
         toasts,
         zoom_label,
         menu_page: RefCell::default(),
+        menu_files: RefCell::default(),
     });
     terminal::show_zoom(&app);
 
@@ -648,6 +690,10 @@ Usage: sshpilot-rs [OPTION]
 ";
 
 fn main() -> glib::ExitCode {
+    // Started by ssh to ask a login question (see `askpass`).
+    if std::env::var_os(askpass::ENV).is_some() {
+        return askpass::run();
+    }
     let done = |result: anyhow::Result<()>| match result {
         Ok(()) => glib::ExitCode::SUCCESS,
         Err(e) => {

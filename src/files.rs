@@ -58,7 +58,8 @@ type Waiting = Box<dyn FnOnce(&Rc<Browser>, Arc<SftpSession>)>;
 
 struct Browser {
     app: Rc<App>,
-    alias: String,
+    /// The host: from the config, or typed in a terminal.
+    target: ssh::Remote,
     sftp: RefCell<Option<Arc<SftpSession>>>,
     /// Keeps the `ssh` process alive for as long as the tab is open.
     ssh: RefCell<Option<tokio::process::Child>>,
@@ -173,15 +174,47 @@ fn sftp_config() -> russh_sftp::client::Config {
     }
 }
 
-async fn connect(args: Vec<String>) -> Result<(SftpSession, tokio::process::Child)> {
-    connect_with(args, sftp_config()).await
+/// How long a login that asks for a password may take to be answered.
+const LOGIN_TIMEOUT_SECS: u64 = 300;
+
+/// Start the SFTP session for `target`. A host typed in a terminal may ask
+/// for a password (or a key's passphrase) in our askpass dialog, so its login
+/// gets time to be answered; then requests go back to the usual limit.
+async fn connect_to(target: ssh::Remote) -> Result<(SftpSession, tokio::process::Child)> {
+    let args = ssh::sftp_args(&target);
+    if !target.typed {
+        return connect(args).await;
+    }
+    let askpass = std::env::current_exe().context("Cannot find this program's path")?;
+    let config = russh_sftp::client::Config {
+        request_timeout_secs: LOGIN_TIMEOUT_SECS,
+        ..sftp_config()
+    };
+    let (sftp, child) = connect_with(args, config, Some(&askpass)).await?;
+    sftp.set_timeout(sftp_config().request_timeout_secs);
+    Ok((sftp, child))
 }
 
+async fn connect(args: Vec<String>) -> Result<(SftpSession, tokio::process::Child)> {
+    connect_with(args, sftp_config(), None).await
+}
+
+/// Start ssh with `args`; with `askpass`, ssh asks for anything it needs
+/// (password, passphrase, one-time code) by running that program, which is
+/// this one (see `askpass`), set for this ssh only.
 async fn connect_with(
     args: Vec<String>,
     config: russh_sftp::client::Config,
+    askpass: Option<&Path>,
 ) -> Result<(SftpSession, tokio::process::Child)> {
-    let mut child = tokio::process::Command::new(&args[0])
+    let mut command = tokio::process::Command::new(&args[0]);
+    if let Some(askpass) = askpass {
+        command
+            .env("SSH_ASKPASS", askpass)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env(crate::askpass::ENV, "1");
+    }
+    let mut child = command
         .args(&args[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -594,9 +627,9 @@ impl Pane {
     }
 }
 
-pub fn open(app: &Rc<App>, alias: &str) {
+pub fn open(app: &Rc<App>, target: ssh::Remote) {
     let local = Pane::new("Local", None);
-    let remote = Pane::new(alias, Some("computer-symbolic"));
+    let remote = Pane::new(&target.destination, Some("computer-symbolic"));
     let new_folder = icon_button("folder-new-symbolic", "New Folder");
     new_folder.add_css_class("flat");
     remote
@@ -649,7 +682,7 @@ pub fn open(app: &Rc<App>, alias: &str) {
 
     let browser = Rc::new(Browser {
         app: app.clone(),
-        alias: alias.to_owned(),
+        target: target.clone(),
         sftp: RefCell::new(None),
         ssh: RefCell::new(None),
         connecting: Cell::new(false),
@@ -790,10 +823,11 @@ pub fn open(app: &Rc<App>, alias: &str) {
     ));
     remote.card.add_controller(drop);
 
-    app.connected_to(alias);
+    app.connected_to(&target);
     let page = app.tabs.append(&page_box);
-    page.set_title(&format!("Files — {alias}"));
-    page.set_keyword(alias);
+    page.set_title(&format!("Files — {}", target.destination));
+    page.set_keyword(&target.destination);
+    app.remember_remote(&page_box, target);
     page.set_icon(Some(&gio::ThemedIcon::new("folder-remote-symbolic")));
     app.tabs.set_selected_page(&page);
 
@@ -873,9 +907,9 @@ impl Browser {
         if self.connecting.replace(true) {
             return;
         }
-        self.say(&format!("Connecting to {}…", self.alias));
+        self.say(&format!("Connecting to {}…", self.target.destination));
         let this = self.clone();
-        spawn(connect(ssh::sftp_args(&self.alias)), move |result| {
+        spawn(connect_to(self.target.clone()), move |result| {
             this.connecting.set(false);
             let waiting = this.waiting.take();
             if this.closed.get() {
@@ -887,11 +921,14 @@ impl Browser {
                     let sftp = Arc::new(sftp);
                     *this.sftp.borrow_mut() = Some(sftp.clone());
                     *this.ssh.borrow_mut() = Some(child);
-                    this.say(&format!("Connected to {}", this.alias));
+                    this.say(&format!("Connected to {}", this.target.destination));
                     for then in waiting {
                         then(&this, sftp.clone());
                     }
                 }
+                Err(e) if this.target.typed => this.say(&format!(
+                    "Could not connect: {e}\nPress Enter in the server path field to try again."
+                )),
                 Err(e) => this.say(&format!(
                     "Could not connect: {e}\nIf this host asks for a password, open a terminal to it first, \
                      then press Enter in the server path field to retry."
@@ -1438,7 +1475,7 @@ mod live_tests {
     #[ignore = "needs an SSH server"]
     fn sftp_round_trip() {
         let host = std::env::var("SSHPILOT_RS_TEST_HOST").expect("SSHPILOT_RS_TEST_HOST");
-        let mut args = ssh::sftp_args(&host);
+        let mut args = ssh::sftp_args(&ssh::Remote::host(&host));
         if let Ok(config) = std::env::var("SSHPILOT_RS_TEST_SSH_CONFIG") {
             args.splice(1..1, ["-F".to_owned(), config]);
         }
@@ -1511,7 +1548,7 @@ mod speed_tests {
     #[ignore = "needs an SSH server"]
     fn sftp_speed() {
         let host = std::env::var("SSHPILOT_RS_TEST_HOST").expect("SSHPILOT_RS_TEST_HOST");
-        let mut args = ssh::sftp_args(&host);
+        let mut args = ssh::sftp_args(&ssh::Remote::host(&host));
         if let Ok(config) = std::env::var("SSHPILOT_RS_TEST_SSH_CONFIG") {
             args.splice(1..1, ["-F".to_owned(), config]);
         }
@@ -1525,7 +1562,7 @@ mod speed_tests {
         crate::runtime().block_on(async {
             let (tuned, _a) = connect(args.clone()).await.unwrap();
             let tuned = Arc::new(tuned);
-            let (old, _b) = connect_with(args.clone(), Default::default())
+            let (old, _b) = connect_with(args.clone(), Default::default(), None)
                 .await
                 .unwrap();
             let (home, _) = list_dir(tuned.clone(), ".".into()).await.unwrap();

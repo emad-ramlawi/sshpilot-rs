@@ -1,6 +1,6 @@
 //! Terminal tabs: the system `ssh` to a host, or a local shell.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use crate::{App, ssh, store};
 
 /// A terminal running `ssh` to `alias`.
 pub fn open(app: &Rc<App>, alias: &str) {
-    app.connected_to(alias);
+    app.connected_to(&ssh::Remote::host(alias));
     let args = ssh::terminal_args(alias);
     let _ = add_tab(
         app,
@@ -41,7 +41,7 @@ pub fn reconnect(app: &Rc<App>, page: &adw::TabPage) {
         return;
     };
     terminal.feed(format!("\r\n[Reconnecting to {alias}…]\r\n").as_bytes());
-    let stop = ssh::stop_args(&alias);
+    let stop = ssh::stop_args(&ssh::Remote::host(&alias));
     let app = app.clone();
     crate::spawn(
         async move {
@@ -59,7 +59,7 @@ pub fn reconnect(app: &Rc<App>, page: &adw::TabPage) {
             Ok(())
         },
         move |_: anyhow::Result<()>| {
-            app.connected_to(&alias);
+            app.connected_to(&ssh::Remote::host(&alias));
             spawn_in(&app, &terminal, &ssh::terminal_args(&alias), None, false);
             terminal.grab_focus();
         },
@@ -130,16 +130,87 @@ fn login_shell() -> Option<String> {
 /// The folder the local shell in `page` is in now, read from the system
 /// (works in any shell, no setup), if that folder still exists.
 pub fn working_dir(app: &App, page: &adw::TabPage) -> Option<PathBuf> {
-    let terminal = terminal_in(page)?;
-    let pid = app
-        .local_shells
-        .borrow()
-        .iter()
-        .find(|(shell, _)| shell.upgrade().as_ref() == Some(&terminal))
-        .map(|(_, pid)| *pid)?;
+    let pid = local_shell(app, page)?;
     // A folder deleted since reads as "/path (deleted)", which is not a folder.
     let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
     dir.is_dir().then_some(dir)
+}
+
+/// The process ID of the shell in local terminal `page`.
+fn local_shell(app: &App, page: &adw::TabPage) -> Option<i32> {
+    let terminal = terminal_in(page)?;
+    app.local_shells
+        .borrow()
+        .iter()
+        .find(|(shell, _)| shell.upgrade().as_ref() == Some(&terminal))
+        .map(|(_, pid)| *pid)
+}
+
+/// The fields of `/proc/<pid>/stat` that place a process in a terminal.
+#[derive(Debug, PartialEq)]
+struct ProcStat {
+    name: String,
+    ppid: i32,
+    group: i32,
+    session: i32,
+    /// The terminal's foreground process group.
+    foreground: i32,
+}
+
+/// Read `/proc/<pid>/stat` text. The name is in parentheses and may itself
+/// contain spaces and parentheses, so fields are counted after the last `)`.
+fn parse_stat(text: &str) -> Option<ProcStat> {
+    let open = text.find('(')?;
+    let close = text.rfind(')')?;
+    let name = text.get(open + 1..close)?.to_owned();
+    // state ppid pgrp session tty_nr tpgid …
+    let fields: Vec<&str> = text.get(close + 1..)?.split_whitespace().collect();
+    let field = |i: usize| fields.get(i)?.parse().ok();
+    Some(ProcStat {
+        name,
+        ppid: field(1)?,
+        group: field(2)?,
+        session: field(3)?,
+        foreground: field(5)?,
+    })
+}
+
+fn proc_stat(pid: i32) -> Option<ProcStat> {
+    parse_stat(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The ssh login running in the foreground of local terminal `page`, if any
+/// (say `ssh root@203.0.113.7`, typed there), so its files can be opened.
+/// Read from the system like `working_dir`, so any shell works. Only an ssh
+/// of ours, in this tab's session and in its foreground job, is considered.
+pub fn foreground_ssh(app: &App, page: &adw::TabPage) -> Option<ssh::Remote> {
+    let shell = local_shell(app, page)?;
+    // The shell leads the tab's session, so the session ID is its PID.
+    let foreground = proc_stat(shell)?.foreground;
+    let uid = store::my_uid()?;
+    let in_job: Vec<(i32, ProcStat)> = std::fs::read_dir("/proc")
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
+            let stat = proc_stat(pid)?;
+            let ours = std::fs::metadata(entry.path()).ok()?.uid() == uid;
+            (ours && stat.session == shell && stat.group == foreground).then_some((pid, stat))
+        })
+        .collect();
+    let is_ssh = |pid: i32| in_job.iter().any(|(p, s)| *p == pid && s.name == "ssh");
+    // The outermost ssh of the job: a ProxyJump runs another one under it.
+    let (pid, _) = in_job
+        .iter()
+        .find(|(pid, stat)| is_ssh(*pid) && !is_ssh(stat.ppid))?;
+    let argv: Vec<String> = std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()?
+        .split(|b| *b == 0)
+        .filter(|arg| !arg.is_empty())
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    ssh::parse_command(&argv, cwd.as_deref())
 }
 
 /// Whether an ssh tab whose `ssh` ended with wait `status` closes by itself:
@@ -510,6 +581,25 @@ fn add_shortcuts(terminal: &vte4::Terminal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_proc_stat_with_odd_names() {
+        let stat = "4242 (my (odd) ssh) S 77 4242 100 34816 4242 4194560 1 0 0 0";
+        assert_eq!(
+            parse_stat(stat),
+            Some(ProcStat {
+                name: "my (odd) ssh".into(),
+                ppid: 77,
+                group: 4242,
+                session: 100,
+                foreground: 4242,
+            })
+        );
+        assert_eq!(parse_stat("garbage"), None);
+        // This process: its own stat parses, with its real parent.
+        let me = proc_stat(std::process::id() as i32).unwrap();
+        assert!(me.ppid > 0 && me.session > 0);
+    }
 
     #[test]
     fn ssh_tabs_close_unless_ssh_failed() {

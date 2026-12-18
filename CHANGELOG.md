@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Open Files for hosts you `ssh` to by hand.** While a local terminal runs an ssh login you typed (`ssh root@203.0.113.7`), its tab menu offers Open Files for that host; no `~/.ssh/config` entry needed. Detected from the tab's foreground process, so it works in any shell. The file manager logs in with the same connection options (an allowlist: port, user, keys, jump hosts, known-hosts settings…; forwardings and remote commands are left out). If the login needs a password, passphrase or code, a small dialog asks for it (OpenSSH's `SSH_ASKPASS`); nothing is stored. More Files tabs to that host share the first one's connection.
+
 ## 0.2.6
 
 - Security: `serde_json` 1.0.154 → 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. The app only parses its own config files (`layout.json`, and sshPilot's `config.json` for the font), so the practical risk was low. Also replaces `pin-project-lite` 0.2.18, which was yanked.

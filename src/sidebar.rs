@@ -419,7 +419,12 @@ pub fn setup(app: &Rc<App>) {
                             "Open Terminal",
                             action(&app, move |app| terminal::open(app, &a)),
                         ),
-                        ("Open Files", action(&app, move |app| files::open(app, &b))),
+                        (
+                            "Open Files",
+                            action(&app, move |app| {
+                                files::open(app, crate::ssh::Remote::host(&b))
+                            }),
+                        ),
                         ("Edit ~/.ssh/config", action(&app, dialogs::edit_ssh_config)),
                     ]
                 }
