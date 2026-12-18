@@ -21,4 +21,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - name: Security advisories (RustSec)
-        run: cargo install cargo-audit --locked && cargo audit
+        # Up to three tries: downloading the advisory database sometimes fails
+        # on the network. A real advisory fails every try, so it still fails.
+        run: |
+          cargo install cargo-audit --locked
+          for attempt in 1 2 3; do cargo audit && exit 0; sleep 30; done
+          exit 1

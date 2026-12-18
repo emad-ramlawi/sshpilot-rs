@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Dependencies updated: `serde` 1.0.230 (1.0.229 was yanked), `tokio` 1.54.2, `jiff` 1.1.1, `mio`, `indexmap` and others; two fewer packages in the build.
+- CI: the security audit tries up to three times, so a failed download of the advisory database no longer fails the run; a real advisory still does.
+
 ## 0.2.8
 
 - **Duplicate follows a typed `ssh`.** Duplicating a local tab that runs an ssh login you typed opens a new SSH tab to that host, with the same options; Re-connect and Open Files work there too. If the server wants a password, the new tab asks in the terminal. Further duplicates and Open Files from it share its connection (no new login), and if Files was already open for that host, the new tab joins that connection instead.
