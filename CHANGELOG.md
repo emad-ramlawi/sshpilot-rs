@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.8
+
+- **Duplicate follows a typed `ssh`.** Duplicating a local tab that runs an ssh login you typed opens a new SSH tab to that host, with the same options; Re-connect and Open Files work there too. If the server wants a password, the new tab asks in the terminal. Further duplicates and Open Files from it share its connection (no new login), and if Files was already open for that host, the new tab joins that connection instead.
+- A plain local tab still duplicates as a local shell in the same folder.
+
 ## 0.2.7
 
 - **Open Files for hosts you `ssh` to by hand.** While a local terminal runs an ssh login you typed (`ssh root@203.0.113.7`), its tab menu offers Open Files for that host; no `~/.ssh/config` entry needed. Detected from the tab's foreground process, so it works in any shell. The file manager logs in with the same connection options (an allowlist: port, user, keys, jump hosts, known-hosts settings…; forwardings and remote commands are left out). If the login needs a password, passphrase or code, a small dialog asks for it (OpenSSH's `SSH_ASKPASS`); nothing is stored. More Files tabs to that host share the first one's connection.

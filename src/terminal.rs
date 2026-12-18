@@ -12,16 +12,25 @@ use crate::{App, ssh, store};
 
 /// A terminal running `ssh` to `alias`.
 pub fn open(app: &Rc<App>, alias: &str) {
-    app.connected_to(&ssh::Remote::host(alias));
-    let args = ssh::terminal_args(alias);
-    let _ = add_tab(
+    open_remote(app, ssh::Remote::host(alias));
+}
+
+/// A terminal running `ssh` to `remote`: a config host, or one typed in a
+/// local terminal (Duplicate of that tab), with the options it was typed with.
+pub fn open_remote(app: &Rc<App>, remote: ssh::Remote) {
+    app.connected_to(&remote);
+    let args = ssh::terminal_args(&remote);
+    let name = remote.destination.clone();
+    let page = add_tab(
         app,
         &args,
         None,
-        alias,
-        alias,
+        &name,
+        &name,
         "utilities-terminal-symbolic",
     );
+    // Duplicate, Re-connect and Open Files go to the same host, the same way.
+    app.remember_remote(&page.child(), remote);
 }
 
 /// Log in to the ssh tab's host again in the same tab, keeping what it
@@ -30,18 +39,14 @@ pub fn open(app: &Rc<App>, alias: &str) {
 /// to take no new sessions first (`ssh -O stop`): this login gets a fresh
 /// connection, and other tabs still on the old one keep it.
 pub fn reconnect(app: &Rc<App>, page: &adw::TabPage) {
-    let Some(alias) = page
-        .keyword()
-        .map(|k| k.to_string())
-        .filter(|k| !k.is_empty())
-    else {
+    let Some(remote) = app.remote_of(page) else {
         return;
     };
     let Some(terminal) = terminal_in(page) else {
         return;
     };
-    terminal.feed(format!("\r\n[Reconnecting to {alias}…]\r\n").as_bytes());
-    let stop = ssh::stop_args(&ssh::Remote::host(&alias));
+    terminal.feed(format!("\r\n[Reconnecting to {}…]\r\n", remote.destination).as_bytes());
+    let stop = ssh::stop_args(&remote);
     let app = app.clone();
     crate::spawn(
         async move {
@@ -59,8 +64,8 @@ pub fn reconnect(app: &Rc<App>, page: &adw::TabPage) {
             Ok(())
         },
         move |_: anyhow::Result<()>| {
-            app.connected_to(&ssh::Remote::host(&alias));
-            spawn_in(&app, &terminal, &ssh::terminal_args(&alias), None, false);
+            app.connected_to(&remote);
+            spawn_in(&app, &terminal, &ssh::terminal_args(&remote), None, false);
             terminal.grab_focus();
         },
     );

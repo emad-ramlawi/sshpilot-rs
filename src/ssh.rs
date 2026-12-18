@@ -75,11 +75,11 @@ fn args_for(remote: &Remote, args: &[&str]) -> Vec<String> {
     all
 }
 
-/// Interactive login shell.
-pub fn terminal_args(alias: &str) -> Vec<String> {
-    let mut args = base_args();
-    // `--` ends option parsing: the alias can never be read as an option.
-    args.extend(["--".into(), alias.to_owned()]);
+/// Interactive login shell. It asks for passwords in the terminal.
+pub fn terminal_args(remote: &Remote) -> Vec<String> {
+    // `--` ends option parsing: the host can never be read as an option.
+    let mut args = args_for(remote, &["--"]);
+    args.push(remote.destination.clone());
     args
 }
 
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn alias_always_follows_double_dash() {
         let web = Remote::host("web");
-        let t = terminal_args("web");
+        let t = terminal_args(&web);
         assert_eq!(&t[t.len() - 2..], ["--", "web"]);
         let s = sftp_args(&web);
         assert_eq!(&s[s.len() - 3..], ["--", "web", "sftp"]);
@@ -404,6 +404,8 @@ mod tests {
     #[test]
     fn typed_logins_keep_their_options_and_may_ask() {
         let r = parse("ssh -p 2222 me@host").unwrap();
+        let t = terminal_args(&r);
+        assert_eq!(&t[t.len() - 4..], ["-p", "2222", "--", "me@host"]);
         let s = sftp_args(&r);
         assert!(s.contains(&"BatchMode=no".to_owned()));
         let at = s.iter().position(|a| a == "2222").unwrap();

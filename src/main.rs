@@ -177,8 +177,8 @@ impl App {
         remotes.push((child.upcast_ref::<gtk::Widget>().downgrade(), remote));
     }
 
-    /// The host of a files tab.
-    fn remote_of(&self, page: &adw::TabPage) -> Option<ssh::Remote> {
+    /// The host of an ssh or files tab (`None` for a local terminal).
+    pub fn remote_of(&self, page: &adw::TabPage) -> Option<ssh::Remote> {
         let child = page.child();
         self.remotes
             .borrow()
@@ -187,16 +187,12 @@ impl App {
             .map(|(_, remote)| remote.clone())
     }
 
-    /// Where Open Files goes from `page`: its ssh tab's host, a files tab's
-    /// host, or the ssh login running in a local terminal (typed there).
+    /// The host `page` is connected to: an ssh or files tab's own, or the
+    /// ssh login running in a local terminal (typed there). Open Files and
+    /// Duplicate go there.
     fn files_target(&self, page: &adw::TabPage) -> Option<ssh::Remote> {
-        if terminal::terminal_in(page).is_none() {
-            return self.remote_of(page);
-        }
-        match page.keyword().map(|k| k.to_string()).unwrap_or_default() {
-            host if host.is_empty() => terminal::foreground_ssh(self, page),
-            host => Some(ssh::Remote::host(&host)),
-        }
+        self.remote_of(page)
+            .or_else(|| terminal::foreground_ssh(self, page))
     }
 
     /// Close the shared connections the tabs used, so no ssh outlives the app.
@@ -246,18 +242,18 @@ fn tab_menu(app: &Rc<App>) {
         #[strong]
         app,
         move |_, _| {
-            let Some((page, host)) = target(&app) else {
+            let Some((page, _)) = target(&app) else {
                 return;
             };
-            if terminal::terminal_in(&page).is_none() {
-                if let Some(remote) = app.remote_of(&page) {
-                    files::open(&app, remote);
-                }
-            } else if host.is_empty() {
-                // In the folder the original is in now.
-                terminal::open_local_in(&app, terminal::working_dir(&app, &page));
-            } else {
-                terminal::open(&app, &host);
+            let remote = app.files_target(&page);
+            match (terminal::terminal_in(&page).is_some(), remote) {
+                // A files tab: another one to its host.
+                (false, Some(remote)) => files::open(&app, remote),
+                (false, None) => {}
+                // An ssh tab, or a local one running ssh: log in there too.
+                (true, Some(remote)) => terminal::open_remote(&app, remote),
+                // A local shell: another one, in the folder it is in now.
+                (true, None) => terminal::open_local_in(&app, terminal::working_dir(&app, &page)),
             }
         }
     ));
@@ -306,10 +302,10 @@ fn tab_menu(app: &Rc<App>) {
             let files = page.and_then(|p| app.files_target(p));
             open_files.set_enabled(files.is_some());
             *app.menu_files.borrow_mut() = files;
-            let host = page.and_then(|p| p.keyword()).unwrap_or_default();
             // Re-connect: ssh terminal tabs (files tabs reconnect by themselves).
-            let ssh_terminal = page.is_some_and(|p| terminal::terminal_in(p).is_some());
-            reconnect.set_enabled(!host.is_empty() && ssh_terminal);
+            let ssh_terminal = page
+                .is_some_and(|p| terminal::terminal_in(p).is_some() && app.remote_of(p).is_some());
+            reconnect.set_enabled(ssh_terminal);
         }
     ));
     for action in [&duplicate, &reconnect, &open_files, &close_tab] {
