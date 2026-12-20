@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Duplicate keeps the remote folder.** Duplicating an SSH tab (or a local tab running a typed `ssh`) starts the new login in the folder the remote shell is in, when the terminal knows it: from the shell's directory report (OSC 7, sent by fish) or a bash-style title like `user@host: /var/www` (the default prompts of Debian, Ubuntu and Fedora). It runs `cd '<folder>'; exec "$SHELL" -l` there, so a folder that is gone just gives the home folder.
 - Dependencies updated: `serde` 1.0.230 (1.0.229 was yanked), `tokio` 1.54.2, `jiff` 1.1.1, `mio`, `indexmap` and others; two fewer packages in the build.
 - CI: the security audit tries up to three times, so a failed download of the advisory database no longer fails the run; a real advisory still does.
 

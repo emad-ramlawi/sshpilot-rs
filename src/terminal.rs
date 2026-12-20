@@ -18,8 +18,16 @@ pub fn open(app: &Rc<App>, alias: &str) {
 /// A terminal running `ssh` to `remote`: a config host, or one typed in a
 /// local terminal (Duplicate of that tab), with the options it was typed with.
 pub fn open_remote(app: &Rc<App>, remote: ssh::Remote) {
+    open_remote_in(app, remote, None);
+}
+
+/// Like `open_remote`, starting in folder `dir` on the host when known.
+pub fn open_remote_in(app: &Rc<App>, remote: ssh::Remote, dir: Option<String>) {
     app.connected_to(&remote);
-    let args = ssh::terminal_args(&remote);
+    let args = match &dir {
+        Some(dir) => ssh::terminal_args_in(&remote, dir),
+        None => ssh::terminal_args(&remote),
+    };
     let name = remote.destination.clone();
     let page = add_tab(
         app,
@@ -139,6 +147,61 @@ pub fn working_dir(app: &App, page: &adw::TabPage) -> Option<PathBuf> {
     // A folder deleted since reads as "/path (deleted)", which is not a folder.
     let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
     dir.is_dir().then_some(dir)
+}
+
+/// The folder the remote shell in `page` is in, as far as its terminal was
+/// told: a bash-style title `user@host: path` (the default prompts of
+/// Debian, Ubuntu, Fedora…), else the shell's directory report (OSC 7, sent
+/// by fish and others). `None` when neither says (then Duplicate logs in to
+/// the home folder). The title comes first: it shows the shell at the
+/// prompt now, while a report can be left over from a shell started before.
+pub fn remote_dir(app: &App, page: &adw::TabPage) -> Option<String> {
+    let terminal = terminal_in(page)?;
+    if let Some(dir) = terminal.window_title().as_deref().and_then(dir_from_title) {
+        return Some(dir);
+    }
+    let (host, dir) = dir_from_uri(&terminal.current_directory_uri()?)?;
+    // In a local tab that runs ssh, a report naming this computer and the
+    // local shell's own folder is the local shell's, not the server's.
+    let local = app.remote_of(page).is_none();
+    if local {
+        let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let shell_dir = working_dir(app, page);
+        if host == here.trim() && shell_dir.as_deref() == Some(Path::new(&dir)) {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+/// The path in a title such as `root@web1: /var/www` or `me@web:~/app`.
+fn dir_from_title(title: &str) -> Option<String> {
+    let (user, rest) = title.split_once('@')?;
+    let (host, path) = rest.split_once(':')?;
+    let path = path.strip_prefix(' ').unwrap_or(path);
+    let word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+    let plain = !path.chars().any(char::is_control);
+    (word(user) && word(host) && plain && path.starts_with(['/', '~'])).then(|| path.to_owned())
+}
+
+/// The host and path of a directory report, `file://host/path` with `%xx`
+/// escapes.
+fn dir_from_uri(uri: &str) -> Option<(String, String)> {
+    let rest = uri.strip_prefix("file://")?;
+    let slash = rest.find('/')?;
+    let (host, path) = rest.split_at(slash);
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut chars = path.bytes();
+    while let Some(b) = chars.next() {
+        if b == b'%' {
+            let hex = [chars.next()?, chars.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(b);
+        }
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    (!path.chars().any(char::is_control)).then(|| (host.to_owned(), path))
 }
 
 /// The process ID of the shell in local terminal `page`.
@@ -586,6 +649,40 @@ fn add_shortcuts(terminal: &vte4::Terminal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_remote_folder_from_title_or_report() {
+        assert_eq!(
+            dir_from_title("root@web1: /var/www").as_deref(),
+            Some("/var/www")
+        );
+        assert_eq!(dir_from_title("me@web:~/app").as_deref(), Some("~/app"));
+        for other in [
+            "~/S/sshpilot-rs - fish",
+            "~: ssh -p 22 me@host - ssh",
+            "me@host",
+            "a b@host: /x",
+            "me@host: relative",
+        ] {
+            assert_eq!(dir_from_title(other), None, "{other}");
+        }
+        assert_eq!(
+            dir_from_uri("file://web1/home/me/My%20Files"),
+            Some(("web1".into(), "/home/me/My Files".into()))
+        );
+        assert_eq!(
+            dir_from_uri("file:///tmp"),
+            Some((String::new(), "/tmp".into()))
+        );
+        for bad in [
+            "http://x/y",
+            "file://host",
+            "file://h/a%0Ab",
+            "file://h/%zz",
+        ] {
+            assert_eq!(dir_from_uri(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn reads_proc_stat_with_odd_names() {

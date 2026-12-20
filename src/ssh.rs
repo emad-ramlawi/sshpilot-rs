@@ -83,6 +83,42 @@ pub fn terminal_args(remote: &Remote) -> Vec<String> {
     args
 }
 
+/// Interactive login shell that starts in `dir` on the host (Duplicate of a
+/// tab whose remote folder is known). `cd` failing (folder gone) still
+/// leaves a shell, in the home folder; the line works in sh, bash, zsh and
+/// fish, which is what `$SHELL` runs it with.
+pub fn terminal_args_in(remote: &Remote, dir: &str) -> Vec<String> {
+    let Some(command) = shell_in(dir) else {
+        return terminal_args(remote);
+    };
+    // A command turns off the tty; `-t` asks for one, as a login has.
+    let mut args = args_for(remote, &["-t", "--"]);
+    args.extend([remote.destination.clone(), command]);
+    args
+}
+
+/// `'text'` for any shell, a `'` inside written `'\''` (sh) which fish
+/// reads the same way.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The remote command for a login shell in `dir`, or `None` when there is
+/// nothing to change (home folder) or `dir` is not a plain path.
+fn shell_in(dir: &str) -> Option<String> {
+    if dir.chars().any(char::is_control) {
+        return None;
+    }
+    let target = match dir.strip_prefix('~') {
+        None if dir.starts_with('/') => quote(dir),
+        Some("" | "/") => return None,
+        // `~` must stay outside the quotes to mean the home folder.
+        Some(rest) => format!("~/{}", quote(rest.strip_prefix('/')?)),
+        None => return None,
+    };
+    Some(format!("cd {target} 2>/dev/null; exec \"$SHELL\" -l"))
+}
+
 /// The SFTP subsystem over stdin/stdout. For a config host it never
 /// prompts: it reuses the terminal's connection, or logs in with a key or
 /// agent. A typed host may ask (see `askpass`).
@@ -323,6 +359,37 @@ mod tests {
         if let Some(e) = stop_args(&web) {
             assert_eq!(&e[e.len() - 4..], ["-O", "stop", "--", "web"]);
         }
+    }
+
+    #[test]
+    fn starts_the_remote_shell_in_a_folder() {
+        assert_eq!(
+            shell_in("/var/www").unwrap(),
+            r#"cd '/var/www' 2>/dev/null; exec "$SHELL" -l"#
+        );
+        assert_eq!(
+            shell_in("~/src/app").unwrap(),
+            r#"cd ~/'src/app' 2>/dev/null; exec "$SHELL" -l"#
+        );
+        assert_eq!(
+            shell_in("/it's here").unwrap(),
+            r#"cd '/it'\''s here' 2>/dev/null; exec "$SHELL" -l"#
+        );
+        for nothing in ["~", "~/", "relative", "~other/x", "/a\nb", ""] {
+            assert_eq!(shell_in(nothing), None, "{nothing:?}");
+        }
+        let web = Remote::host("web");
+        let t = terminal_args_in(&web, "/srv");
+        assert_eq!(
+            &t[t.len() - 4..],
+            [
+                "-t",
+                "--",
+                "web",
+                r#"cd '/srv' 2>/dev/null; exec "$SHELL" -l"#
+            ]
+        );
+        assert_eq!(terminal_args_in(&web, "~"), terminal_args(&web));
     }
 
     #[test]

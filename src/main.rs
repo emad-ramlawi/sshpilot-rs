@@ -251,7 +251,10 @@ fn tab_menu(app: &Rc<App>) {
                 (false, Some(remote)) => files::open(&app, remote),
                 (false, None) => {}
                 // An ssh tab, or a local one running ssh: log in there too.
-                (true, Some(remote)) => terminal::open_remote(&app, remote),
+                (true, Some(remote)) => {
+                    let dir = terminal::remote_dir(&app, &page);
+                    terminal::open_remote_in(&app, remote, dir);
+                }
                 // A local shell: another one, in the folder it is in now.
                 (true, None) => terminal::open_local_in(&app, terminal::working_dir(&app, &page)),
             }
