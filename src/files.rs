@@ -175,7 +175,7 @@ fn sftp_config() -> russh_sftp::client::Config {
 }
 
 /// How long a login that asks for a password may take to be answered.
-const LOGIN_TIMEOUT_SECS: u64 = 300;
+pub const LOGIN_TIMEOUT_SECS: u64 = 300;
 
 /// Start the SFTP session for `target`. A host typed in a terminal may ask
 /// for a password (or a key's passphrase) in our askpass dialog, so its login
@@ -209,10 +209,7 @@ async fn connect_with(
 ) -> Result<(SftpSession, tokio::process::Child)> {
     let mut command = tokio::process::Command::new(&args[0]);
     if let Some(askpass) = askpass {
-        command
-            .env("SSH_ASKPASS", askpass)
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env(crate::askpass::ENV, "1");
+        crate::askpass::answer_for(&mut command, askpass);
     }
     let mut child = command
         .args(&args[1..])

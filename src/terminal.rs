@@ -149,39 +149,81 @@ pub fn working_dir(app: &App, page: &adw::TabPage) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// Duplicate of a terminal logged in to `remote`: a new login that starts in
+/// the folder the shell in `page` is in. The host is asked where that is,
+/// over the shared connection; if it cannot tell (not Linux, no login), what
+/// the terminal was told is used, else the home folder. For a typed host
+/// this is also the login the new tab then shares, so a password is asked
+/// for once, in our dialog.
+pub fn duplicate_remote(app: &Rc<App>, page: &adw::TabPage, remote: ssh::Remote) {
+    let reported = reported_dir(app, page);
+    let used = terminal_in(page).and_then(|terminal| {
+        let inputs = app.last_input.borrow();
+        let of_tab =
+            |(t, _): &&(glib::WeakRef<vte4::Terminal>, _)| t.upgrade().as_ref() == Some(&terminal);
+        inputs.iter().find(of_tab).map(|(_, at)| *at)
+    });
+    let args = ssh::list_shells_args(&remote);
+    let typed = remote.typed;
+    let app = app.clone();
+    crate::spawn(
+        async move {
+            let mut command = tokio::process::Command::new(&args[0]);
+            command
+                .args(&args[1..])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let mut limit = 8;
+            if typed {
+                crate::askpass::answer_for(&mut command, &std::env::current_exe()?);
+                limit = crate::files::LOGIN_TIMEOUT_SECS;
+            }
+            let limit = std::time::Duration::from_secs(limit);
+            let output = tokio::time::timeout(limit, command.output()).await??;
+            // Measured now, as the host just did: a login may take a while.
+            let idle = used
+                .and_then(|at| at.elapsed().ok())
+                .map_or(0, |idle| idle.as_secs() as i64);
+            let list = String::from_utf8_lossy(&output.stdout);
+            Ok(ssh::closest_shell(&list, idle))
+        },
+        move |dir| {
+            let dir = dir.ok().flatten().or(reported);
+            open_remote_in(&app, remote, dir);
+        },
+    );
+}
+
 /// The folder the remote shell in `page` is in, as far as its terminal was
-/// told: a bash-style title `user@host: path` (the default prompts of
-/// Debian, Ubuntu, Fedora…), else the shell's directory report (OSC 7, sent
-/// by fish and others). `None` when neither says (then Duplicate logs in to
-/// the home folder). The title comes first: it shows the shell at the
-/// prompt now, while a report can be left over from a shell started before.
-pub fn remote_dir(app: &App, page: &adw::TabPage) -> Option<String> {
+/// told: a bash-style title `user@host: path`, else the shell's directory
+/// report (OSC 7, sent by fish and others). In a local tab that runs ssh,
+/// what the local shell said before is not taken for the server's.
+fn reported_dir(app: &App, page: &adw::TabPage) -> Option<String> {
     let terminal = terminal_in(page)?;
-    if let Some(dir) = terminal.window_title().as_deref().and_then(dir_from_title) {
+    let local = app.remote_of(page).is_none();
+    let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let short = |host: &str| host.trim().split('.').next().map(str::to_owned);
+    let from_here = |host: &str| local && short(host) == short(&here);
+    let title = terminal.window_title();
+    if let Some((host, dir)) = title.as_deref().and_then(dir_from_title)
+        && !from_here(&host)
+    {
         return Some(dir);
     }
     let (host, dir) = dir_from_uri(&terminal.current_directory_uri()?)?;
-    // In a local tab that runs ssh, a report naming this computer and the
-    // local shell's own folder is the local shell's, not the server's.
-    let local = app.remote_of(page).is_none();
-    if local {
-        let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        let shell_dir = working_dir(app, page);
-        if host == here.trim() && shell_dir.as_deref() == Some(Path::new(&dir)) {
-            return None;
-        }
-    }
-    Some(dir)
+    (!from_here(&host)).then_some(dir)
 }
 
-/// The path in a title such as `root@web1: /var/www` or `me@web:~/app`.
-fn dir_from_title(title: &str) -> Option<String> {
+/// The host and path in a title such as `root@web1: /var/www` or `me@web:~/app`.
+fn dir_from_title(title: &str) -> Option<(String, String)> {
     let (user, rest) = title.split_once('@')?;
     let (host, path) = rest.split_once(':')?;
     let path = path.strip_prefix(' ').unwrap_or(path);
     let word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
     let plain = !path.chars().any(char::is_control);
-    (word(user) && word(host) && plain && path.starts_with(['/', '~'])).then(|| path.to_owned())
+    (word(user) && word(host) && plain && path.starts_with(['/', '~']))
+        .then(|| (host.to_owned(), path.to_owned()))
 }
 
 /// The host and path of a directory report, `file://host/path` with `%xx`
@@ -368,6 +410,22 @@ fn add_tab(
     terminal.set_font_scale(font_scale(app));
     apply_look(app, &terminal);
     add_shortcuts(&terminal);
+
+    // When it was last typed in tells which login on the host is this tab's.
+    let mut inputs = app.last_input.borrow_mut();
+    inputs.retain(|(t, _)| t.upgrade().is_some());
+    inputs.push((terminal.downgrade(), std::time::SystemTime::now()));
+    drop(inputs);
+    let weak_app = Rc::downgrade(app);
+    terminal.connect_commit(move |terminal, _, _| {
+        if let Some(app) = weak_app.upgrade() {
+            for (t, at) in app.last_input.borrow_mut().iter_mut() {
+                if t.upgrade().as_ref() == Some(terminal) {
+                    *at = std::time::SystemTime::now();
+                }
+            }
+        }
+    });
 
     let local = host.is_empty();
     spawn_in(app, &terminal, argv, dir, local);
@@ -653,10 +711,13 @@ mod tests {
     #[test]
     fn reads_the_remote_folder_from_title_or_report() {
         assert_eq!(
-            dir_from_title("root@web1: /var/www").as_deref(),
-            Some("/var/www")
+            dir_from_title("root@web1: /var/www"),
+            Some(("web1".into(), "/var/www".into()))
         );
-        assert_eq!(dir_from_title("me@web:~/app").as_deref(), Some("~/app"));
+        assert_eq!(
+            dir_from_title("me@web:~/app"),
+            Some(("web".into(), "~/app".into()))
+        );
         for other in [
             "~/S/sshpilot-rs - fish",
             "~: ssh -p 22 me@host - ssh",

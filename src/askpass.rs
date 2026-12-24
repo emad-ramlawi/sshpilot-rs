@@ -15,6 +15,15 @@ use gtk::{gio, glib};
 /// ssh started it to ask a question.
 pub const ENV: &str = "SSHPILOT_RS_ASKPASS";
 
+/// Have the ssh that `command` starts ask through `program`, which is this
+/// program, instead of a terminal.
+pub fn answer_for(command: &mut tokio::process::Command, program: &std::path::Path) {
+    command
+        .env("SSH_ASKPASS", program)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env(ENV, "1");
+}
+
 /// What kind of answer ssh wants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {

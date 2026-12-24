@@ -77,6 +77,8 @@ pub struct App {
     remotes: RefCell<Vec<(glib::WeakRef<gtk::Widget>, ssh::Remote)>>,
     /// Local terminals and the process ID of their shell.
     pub local_shells: RefCell<Vec<(glib::WeakRef<vte4::Terminal>, i32)>>,
+    /// Terminals and when something was last typed in each.
+    pub last_input: RefCell<Vec<(glib::WeakRef<vte4::Terminal>, std::time::SystemTime)>>,
     pub window: adw::ApplicationWindow,
     pub list: gtk::ListBox,
     pub rows: RefCell<Vec<sidebar::RowKind>>,
@@ -252,8 +254,7 @@ fn tab_menu(app: &Rc<App>) {
                 (false, None) => {}
                 // An ssh tab, or a local one running ssh: log in there too.
                 (true, Some(remote)) => {
-                    let dir = terminal::remote_dir(&app, &page);
-                    terminal::open_remote_in(&app, remote, dir);
+                    terminal::duplicate_remote(&app, &page, remote);
                 }
                 // A local shell: another one, in the folder it is in now.
                 (true, None) => terminal::open_local_in(&app, terminal::working_dir(&app, &page)),
@@ -581,6 +582,7 @@ fn build(application: &adw::Application) {
         connected: RefCell::default(),
         remotes: RefCell::default(),
         local_shells: RefCell::default(),
+        last_input: RefCell::default(),
         window: window.clone(),
         list,
         rows: RefCell::new(Vec::new()),

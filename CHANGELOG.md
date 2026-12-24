@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- **Duplicate finds the remote folder on any Linux server.** 0.2.9 only knew it when the server's shell announced it (in the window title or a directory report), so with a plain prompt, such as root's on Debian, the copy started in the home folder. Now the app asks the server which folder your shell is in, over the shared connection, so the shell and prompt no longer matter. With several logins to one server, it picks the one last typed in when the tab was. If the server can't tell (not Linux), it falls back to what the shell announced, then to the home folder.
+- Duplicating a tab where you typed `ssh` yourself: if the server wants a password, the app's login dialog asks for it, and the new tab shares that login.
+- Fixed: in such a tab, a folder announced by the local shell could be taken for the server's.
+
 ## 0.2.9
 
 - **Duplicate keeps the remote folder.** Duplicating an SSH tab (or a local tab running a typed `ssh`) starts the new login in the folder the remote shell is in, when the terminal knows it: from the shell's directory report (OSC 7, sent by fish) or a bash-style title like `user@host: /var/www` (the default prompts of Debian, Ubuntu and Fedora). It runs `cd '<folder>'; exec "$SHELL" -l` there, so a folder that is gone just gives the home folder.

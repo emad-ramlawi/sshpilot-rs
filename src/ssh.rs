@@ -119,6 +119,57 @@ fn shell_in(dir: &str) -> Option<String> {
     Some(format!("cd {target} 2>/dev/null; exec \"$SHELL\" -l"))
 }
 
+/// Lists the login shells this user has on the host from this computer, a
+/// line each: seconds since the last key press, a space, the folder it is
+/// in. Read from the system, so it works for any shell and prompt (on hosts
+/// with /proc; others print nothing). It has no `'`, so it can be quoted
+/// for any shell. A login shell leads its session (its PID is the session
+/// ID), has a terminal, and got `SSH_CONNECTION` (client address first).
+const LIST_SHELLS: &str = r#"me=${SSH_CONNECTION%% *}
+[ -n "$me" ] || exit 0
+for p in /proc/[0-9]*; do
+  [ -O "$p" ] && read -r s < "$p/stat" || continue
+  set -- ${s##*) }
+  [ "$4" = "${p#/proc/}" ] && [ "$5" != 0 ] || continue
+  tr "\000" "\n" < "$p/environ" | grep -q "^SSH_CONNECTION=$me " || continue
+  used=$(stat -L -c %X "$p/fd/0") && dir=$(readlink "$p/cwd") || continue
+  echo "$(($(date +%s) - used)) $dir"
+done 2>/dev/null"#;
+
+/// Run `LIST_SHELLS` on `remote`, over its shared connection if there is
+/// one. Asks for a password only for a typed host (see `sftp_args`).
+pub fn list_shells_args(remote: &Remote) -> Vec<String> {
+    let batch = if remote.typed {
+        "BatchMode=no"
+    } else {
+        "BatchMode=yes"
+    };
+    let mut args = args_for(
+        remote,
+        &["-T", "-o", batch, "-o", "ConnectTimeout=15", "--"],
+    );
+    args.extend([
+        remote.destination.clone(),
+        format!("exec sh -c {}", quote(LIST_SHELLS)),
+    ]);
+    args
+}
+
+/// From the output of `LIST_SHELLS`, the folder of the shell whose last key
+/// press was closest to `idle` seconds ago: the one in the tab where the
+/// user last typed then.
+pub fn closest_shell(list: &str, idle: i64) -> Option<String> {
+    list.lines()
+        .filter_map(|line| {
+            let (seconds, dir) = line.split_once(' ')?;
+            let seconds: i64 = seconds.parse().ok()?;
+            dir.starts_with('/')
+                .then_some((seconds.abs_diff(idle), dir))
+        })
+        .min_by_key(|(off, _)| *off)
+        .map(|(_, dir)| dir.to_owned())
+}
+
 /// The SFTP subsystem over stdin/stdout. For a config host it never
 /// prompts: it reuses the terminal's connection, or logs in with a key or
 /// agent. A typed host may ask (see `askpass`).
@@ -390,6 +441,17 @@ mod tests {
             ]
         );
         assert_eq!(terminal_args_in(&web, "~"), terminal_args(&web));
+    }
+
+    #[test]
+    fn picks_the_shell_last_used_when_the_tab_was() {
+        let list = "3 /etc\nnoise\n120 /var/my files\n4000 /srv\n";
+        for (idle, dir) in [(0, "/etc"), (118, "/var/my files"), (9999, "/srv")] {
+            assert_eq!(closest_shell(list, idle).as_deref(), Some(dir));
+        }
+        assert_eq!(closest_shell("", 1), None);
+        assert_eq!(closest_shell("Unknown command\n5 relative\n", 1), None);
+        assert!(!LIST_SHELLS.contains('\''), "must quote in any shell");
     }
 
     #[test]
